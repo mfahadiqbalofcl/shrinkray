@@ -7,6 +7,8 @@ A local-first image compressor. Free, private, open source, no limits. It comes 
 
 Drop in a JPEG/PNG/WebP/AVIF/TIFF/GIF, or a whole `.zip` of them, and get back the smallest AVIF, WebP, JPEG, PNG (or JXL). You can either keep the image visually identical or make it fit an exact KB budget. No accounts, no limits, no "upgrade to Pro."
 
+The browser version takes the image types your browser can open (JPEG, PNG, WebP, AVIF, GIF). TIFF and ZIP input need the version you run yourself. From an animation, both keep the first frame and tell you so.
+
 It covers the three things that make online compressors annoying:
 
 1. "Compress without losing quality." ShrinkRay doesn't guess a quality number. It measures the *perceptual* difference between the original and each candidate encode ([DSSIM](#how-it-works), the metric behind JPEG XL and Guetzli) and finds the smallest file that stays under a visible-difference threshold. You pick that threshold in plain words ("visually lossless", "balanced"), not a 0-to-100 dial.
