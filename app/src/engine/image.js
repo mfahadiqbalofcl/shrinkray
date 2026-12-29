@@ -5,10 +5,16 @@
  * (browsers can't write AVIF/WebP-lossless well), never to decode.
  */
 
+import { ExpectedError } from './errors.js';
+
+const open = (blob, options) => createImageBitmap(blob, { imageOrientation: 'from-image', ...options }).catch(() => {
+  throw new ExpectedError("This browser can't open that file. It may be damaged, or a type it doesn't read. JPEG, PNG, WebP, AVIF and GIF work.");
+});
+
 /** Decode encoded bytes to ImageData (RGBA). */
 export async function decode(buffer, type = '') {
   const blob = buffer instanceof Blob ? buffer : new Blob([buffer], { type });
-  const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+  const bitmap = await open(blob);
   const data = bitmapToImageData(bitmap);
   bitmap.close();
   return data;
@@ -17,14 +23,14 @@ export async function decode(buffer, type = '') {
 /** Decode + downscale so the longest edge is <= maxEdge (skips if already small). */
 export async function decodeScaled(buffer, type, maxEdge) {
   const blob = buffer instanceof Blob ? buffer : new Blob([buffer], { type });
-  const probe = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+  const probe = await open(blob);
   const { width, height } = probe;
   const scale = Math.min(1, maxEdge / Math.max(width, height));
   if (scale >= 1) { const d = bitmapToImageData(probe); probe.close(); return d; }
   probe.close();
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
-  const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image', resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
+  const bitmap = await open(blob, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
   const data = bitmapToImageData(bitmap);
   bitmap.close();
   return data;

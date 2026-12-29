@@ -31,6 +31,7 @@ export class Pool {
       this._jobs.delete(msg.id);
       msg.ok ? job.resolve(msg.result) : job.reject(new Error(msg.error));
     }
+    if (msg.fatal) { this._retire(worker); this._pump(); return; }
     this._idle.push(worker);
     this._pump();
   }
@@ -39,14 +40,19 @@ export class Pool {
     for (const [id, job] of this._jobs) {
       if (job.worker === worker) { this._jobs.delete(id); job.reject(new Error(e.message || 'Worker crashed')); }
     }
-    this._workers = this._workers.filter((w) => w !== worker);
-    this._idle = this._idle.filter((w) => w !== worker);
-    worker.terminate();
-    this._spawn();
+    this._retire(worker);
     this._pump();
   }
 
+  /** Drop a broken worker. _pump starts a new one when there is work for it. */
+  _retire(worker) {
+    this._workers = this._workers.filter((w) => w !== worker);
+    this._idle = this._idle.filter((w) => w !== worker);
+    worker.terminate();
+  }
+
   _pump() {
+    while (this._workers.length < this.size && this._queue.length > this._idle.length) this._spawn();
     while (this._idle.length && this._queue.length) {
       const worker = this._idle.shift();
       const task = this._queue.shift();
@@ -71,6 +77,13 @@ export class Pool {
 
   /** Encode once at an explicit quality (live precision tuning). */
   probe(input, inputType, opts) { return this._submit('probe', input, inputType, opts); }
+
+  /** Forget images that are still waiting. Ones already in a worker finish. */
+  cancelQueued() {
+    const waiting = this._queue.filter((t) => t.op !== 'warm');
+    this._queue = this._queue.filter((t) => t.op === 'warm');
+    for (const t of waiting) t.reject(new Error('Cancelled'));
+  }
 
   /**
    * Preload a codec so the first real compress isn't stalled on a network fetch.

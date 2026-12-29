@@ -83,9 +83,10 @@
                 <span class="label" style="flex:1">Effort</span>
                 <input type="range" id="effort" min="0" max="9" value="4" style="flex:2" aria-label="Encoder effort" />
                 <span class="suffix" id="effortVal">auto</span>
+                <button type="button" class="linklike small" id="effortAuto" aria-label="Set effort back to auto">reset</button>
               </div>
               <p class="hint">Higher effort = smaller files, slower encode. Leave on auto for a fast, small result.</p>
-              <label class="check"><input type="checkbox" id="stripExif" checked /> Strip metadata (EXIF, GPS)</label>
+              <label class="check"><input type="checkbox" id="stripExif" checked disabled /> Metadata (EXIF, GPS) is always removed</label>
             </div>
           </details>
         </aside>
@@ -112,7 +113,7 @@
             </label>
             <div class="summary-actions">
               <button type="button" class="btn ghost" id="clearAll">Clear</button>
-              <a class="btn primary" id="downloadAll" hidden>↓ Download all (ZIP)</a>
+              <button type="button" class="btn primary" id="downloadAll" hidden>↓ Download all (ZIP)</button>
             </div>
           </div>
 
@@ -129,7 +130,7 @@
     <!-- result card template -->
     <template id="cardTpl">
       <article class="card">
-        <div class="cmp" data-role="cmp">
+        <div class="cmp" data-role="cmp" tabindex="0" role="slider" aria-label="Before and after divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
           <img data-role="before" alt="original" />
           <div class="after-wrap"><img data-role="after" alt="compressed" /></div>
           <span class="cmp-tag l">before</span>
@@ -143,7 +144,7 @@
           </div>
           <div class="stats">
             <div class="stat"><div class="n" data-role="newSize"></div><div class="l">new size</div></div>
-            <div class="stat"><div class="n accent" data-role="saved"></div><div class="l">smaller</div></div>
+            <div class="stat"><div class="n accent" data-role="saved"></div><div class="l" data-role="savedWord">smaller</div></div>
             <div class="stat"><div class="n" data-role="score"></div><div class="l">visual match</div></div>
           </div>
           <div class="meter"><i data-role="meter"></i></div>
@@ -165,13 +166,13 @@
           <span class="modal-title" id="tuneTitle"></span>
           <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
         </div>
-        <div class="cmp modal-compare" id="tuneCmp">
+        <div class="cmp modal-compare" id="tuneCmp" tabindex="0" role="slider" aria-label="Before and after divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
           <img data-role="before" alt="original" />
           <div class="after-wrap"><img data-role="after" alt="compressed" /></div>
           <span class="cmp-tag l">before</span>
           <span class="cmp-tag r">after</span>
           <div class="cmp-handle">◂ ▸</div>
-          <div class="tune-busy" id="tuneBusy" hidden><span class="spinner"></span> encoding…</div>
+          <div class="tune-busy" id="tuneBusy" hidden><span class="spinner"></span> <span id="tuneBusyText">encoding…</span></div>
         </div>
         <div class="modal-controls">
           <div class="tune-formats" id="tuneFormats"></div>
@@ -181,7 +182,7 @@
           </div>
           <div class="tune-stats">
             <div class="stat"><div class="n" id="tuneSize"></div><div class="l">size</div></div>
-            <div class="stat"><div class="n accent" id="tuneSaved"></div><div class="l">smaller</div></div>
+            <div class="stat"><div class="n accent" id="tuneSaved"></div><div class="l" id="tuneSavedWord">smaller</div></div>
             <div class="stat"><div class="n" id="tuneScore"></div><div class="l">visual match</div></div>
           </div>
         </div>

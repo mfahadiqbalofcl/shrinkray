@@ -5,7 +5,8 @@
  */
 
 import { compress, compressAuto, probeOnce } from './compress.js';
-import { encode } from './codecs.js';
+import { encode, FORMATS } from './codecs.js';
+import { ExpectedError, explainFailure } from './errors.js';
 
 const OPS = { auto: compressAuto, single: compress, probe: probeOnce };
 
@@ -38,6 +39,8 @@ self.onmessage = async (e) => {
     }
     self.postMessage({ id, ok: true, result: payload }, transfers);
   } catch (err) {
-    self.postMessage({ id, ok: false, error: err.message });
+    // A codec that failed to download or ran out of memory stays broken in this
+    // worker, so ask the pool for a fresh one unless the failure was expected.
+    self.postMessage({ id, ok: false, error: explainFailure(err, FORMATS[opts.format]?.label ?? 'image'), fatal: !(err instanceof ExpectedError) });
   }
 };

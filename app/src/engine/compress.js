@@ -9,6 +9,9 @@
 import { FORMATS, encode } from './codecs.js';
 import { decode, decodeScaled, resizeImageData, flatten, hasAlpha } from './image.js';
 import { referenceFromImageData, compareToReference } from './metric.js';
+import { isAnimated } from './animated.js';
+import { ExpectedError } from './errors.js';
+import { autoFormats, pickBest } from './pick.js';
 import { QUALITY_TARGETS, visualScore } from '../../../core/dssim.js';
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -66,48 +69,89 @@ async function bisect(probe, satisfies, prefer, [lo, hi], seed, { maxIters = 3, 
 const FINAL_EFFORT = { avif: 0, webp: 4, jpeg: 1, png: 0 };
 const SEARCH_EFFORT = { avif: 0, webp: 0, jpeg: 1, png: 0 };
 
-async function run(source, fmt, opts, ctx) {
-  const reference = await referenceFromImageData(source);
-  const finalEffort = opts.effort ?? FINAL_EFFORT[fmt.id] ?? 4;
-  const searchEffort = opts.effort != null ? opts.effort : (SEARCH_EFFORT[fmt.id] ?? finalEffort);
-  const mime = fmt.mime;
 
-  const finalize = (buffer, d, note, targetMet = true) => {
-    const size = buffer.byteLength;
-    return {
-      bytes: buffer, format: fmt.id, label: fmt.label, ext: fmt.ext, mime,
-      size, dssim: d, score: visualScore(d),
-      width: source.width, height: source.height,
-      originalSize: ctx.originalSize, ratio: size / ctx.originalSize,
-      savedBytes: ctx.originalSize - size,
-      grewLargerThanSource: size >= ctx.originalSize,
-      targetMet, note,
-    };
-  };
+// Size mode: full size first, then the same steps down as the Node tool.
+const SCALES = [1, 0.85, 0.72, 0.61];
+const SIZE_PROBES = 8; // enough to bisect 1..100 completely
 
-  // PNG is lossless here; just encode once.
-  if (!fmt.lossy || opts.target === 'lossless') {
-    const buffer = await encode(source, fmt.id, { quality: 100, effort: finalEffort });
-    return finalize(buffer, 0, 'lossless');
-  }
-
-  if (opts.mode === 'size') {
-    // Size mode must measure at the effort we ship, so it fills the budget.
-    const targetBytes = Math.round(opts.targetKB * 1024);
+/**
+ * Find the best quality that fits `targetBytes`, shrinking the picture only when
+ * even the lowest quality is too big.
+ * @param {(scale:number)=>Promise<object>} pixelsAt      source pixels at a scale
+ * @param {(pixels:object, quality:number)=>Promise<ArrayBuffer>} encodeAt
+ * @param {[number,number]} range  quality bounds
+ */
+export async function fitToSize({ targetBytes, range, pixelsAt, encodeAt }) {
+  let smallest = null;
+  for (const scale of SCALES) {
+    const pixels = await pixelsAt(scale);
     const probe = async (quality) => {
-      const buffer = await encode(source, fmt.id, { quality, effort: finalEffort });
-      return { quality, buffer, size: buffer.byteLength, dir: 'up' };
+      const buffer = await encodeAt(pixels, quality);
+      return { quality, buffer, size: buffer.byteLength, dir: 'up', pixels, scale };
     };
     const { best, evaluated } = await bisect(
       probe,
       (c) => c.size <= targetBytes,
       (a, b) => a.size > b.size,
-      fmt.quality, 55,
-      { goodEnough: (c) => c.size >= targetBytes * 0.92 }
+      range,
+      // Once the full size has failed, check that the lowest quality fits before searching.
+      scale === 1 ? 55 : range[0],
+      { maxIters: SIZE_PROBES, goodEnough: (c) => c.size >= targetBytes * 0.92 }
     );
-    const winner = best ?? evaluated.reduce((a, b) => (a.size <= b.size ? a : b));
-    const d = await compareToReference(reference, winner.buffer, mime);
-    return finalize(winner.buffer, d, best ? `q${winner.quality}` : `q${winner.quality} (target not reachable)`, !!best);
+    if (best) return { ...best, fits: true };
+    const least = evaluated.reduce((a, b) => (a.size <= b.size ? a : b));
+    if (!smallest || least.size < smallest.size) smallest = least;
+  }
+  return { ...smallest, fits: false };
+}
+
+async function run(source, fmt, opts, ctx) {
+  const longest = Math.max(source.width, source.height);
+  if (longest > fmt.maxSide) {
+    throw new ExpectedError(`${fmt.label} can't hold a picture longer than ${fmt.maxSide} px, and this one is ${longest} px. Pick AVIF or JPEG, or set Resize.`);
+  }
+  const reference = await referenceFromImageData(source);
+  const finalEffort = opts.effort ?? FINAL_EFFORT[fmt.id] ?? 4;
+  const searchEffort = opts.effort != null ? opts.effort : (SEARCH_EFFORT[fmt.id] ?? finalEffort);
+  const mime = fmt.mime;
+
+  const finalize = (buffer, d, note, missed = null, pixels = source) => {
+    const size = buffer.byteLength;
+    return {
+      bytes: buffer, format: fmt.id, label: fmt.label, ext: fmt.ext, mime,
+      size, dssim: d, score: visualScore(d),
+      width: pixels.width, height: pixels.height,
+      originalSize: ctx.originalSize, ratio: size / ctx.originalSize,
+      savedBytes: ctx.originalSize - size,
+      grewLargerThanSource: size >= ctx.originalSize,
+      targetMet: !missed, missed, // which goal was missed: 'size' | 'lossless' | 'fidelity'
+      animated: ctx.animated, flattened: ctx.flattened, note,
+    };
+  };
+
+  if (opts.mode === 'size') {
+    // Size mode must measure at the effort we ship, so it fills the budget.
+    const targetBytes = Math.round(opts.targetKB * 1024);
+    const winner = await fitToSize({
+      targetBytes,
+      range: fmt.quality,
+      pixelsAt: (scale) => (scale === 1 ? source : resizeImageData(source, Math.round(longest * scale))),
+      encodeAt: (pixels, quality) => encode(pixels, fmt.id, { quality, effort: finalEffort }),
+    });
+    const { pixels, scale } = winner;
+    const d = fmt.lossy ? await compareToReference(scale === 1 ? reference : await referenceFromImageData(pixels), winner.buffer, mime) : 0;
+    const note = (fmt.lossy ? `q${winner.quality}` : 'lossless') + (scale === 1 ? '' : ` @${Math.round(scale * 100)}%`);
+    return finalize(winner.buffer, d, note, winner.fits ? null : 'size', pixels);
+  }
+
+  // PNG only comes lossless here; the others when the target asks for it.
+  if (!fmt.lossy || (opts.target === 'lossless' && fmt.canLossless)) {
+    const buffer = await encode(source, fmt.id, { quality: 100, effort: finalEffort, lossless: true });
+    return finalize(buffer, 0, 'lossless');
+  }
+  if (opts.target === 'lossless') { // JPEG: the closest it gets, and say so
+    const buffer = await encode(source, fmt.id, { quality: 100, effort: finalEffort });
+    return finalize(buffer, await compareToReference(reference, buffer, mime), 'q100', 'lossless');
   }
 
   // Quality mode: search FAST, then re-encode the winner once at the final effort.
@@ -133,9 +177,9 @@ async function run(source, fmt, opts, ctx) {
   if (finalEffort !== searchEffort) {
     const buffer = await encode(source, fmt.id, { quality: chosen.quality, effort: finalEffort });
     const d = await compareToReference(reference, buffer, mime);
-    return finalize(buffer, d, `q${chosen.quality}`, d <= ceiling);
+    return finalize(buffer, d, `q${chosen.quality}`, d <= ceiling ? null : 'fidelity');
   }
-  return finalize(chosen.buffer, chosen.dssim, `q${chosen.quality}`, chosen.dssim <= ceiling);
+  return finalize(chosen.buffer, chosen.dssim, `q${chosen.quality}`, chosen.dssim <= ceiling ? null : 'fidelity');
 }
 
 /**
@@ -153,9 +197,10 @@ export async function compress(input, inputType, opts) {
   let source = opts.maxEdge
     ? await decodeScaled(input, inputType, opts.maxEdge)
     : await decode(input, inputType);
-  if (!fmt.alpha && hasAlpha(source)) source = await flatten(source, opts.background);
+  const flattened = !fmt.alpha && hasAlpha(source);
+  if (flattened) source = await flatten(source, opts.background);
 
-  return run(source, fmt, opts, { originalSize });
+  return run(source, fmt, opts, { originalSize, flattened, animated: isAnimated(input) });
 }
 
 /**
@@ -167,7 +212,8 @@ export async function probeOnce(input, inputType, opts) {
   if (!fmt) throw new Error(`Unknown format: ${opts.format}`);
   const originalSize = input.byteLength ?? input.length;
   let source = opts.maxEdge ? await decodeScaled(input, inputType, opts.maxEdge) : await decode(input, inputType);
-  if (!fmt.alpha && hasAlpha(source)) source = await flatten(source, opts.background);
+  const flattened = !fmt.alpha && hasAlpha(source);
+  if (flattened) source = await flatten(source, opts.background);
   const reference = await referenceFromImageData(source);
   const quality = fmt.lossy ? clamp(Math.round(opts.quality ?? 75), 1, 100) : 100;
   const effort = opts.effort ?? FINAL_EFFORT[fmt.id] ?? 4;
@@ -179,33 +225,34 @@ export async function probeOnce(input, inputType, opts) {
     size, dssim: d, score: visualScore(d), quality,
     width: source.width, height: source.height, originalSize,
     ratio: size / originalSize, savedBytes: originalSize - size,
-    grewLargerThanSource: size >= originalSize, note: `q${quality}`, targetMet: true,
+    grewLargerThanSource: size >= originalSize, note: fmt.lossy ? `q${quality}` : 'lossless', targetMet: true, missed: null,
+    animated: isAnimated(input), flattened,
   };
 }
 
 /** Try several formats, return the smallest that met the goal + all candidates. */
 export async function compressAuto(input, inputType, opts) {
-  const wanted = opts.formats?.length ? opts.formats : ['avif', 'webp', 'jpeg'];
+  const wanted = opts.formats?.length ? opts.formats : autoFormats(opts);
   const originalSize = input.byteLength ?? input.length;
 
   // Decode once; reuse the pixels across formats.
   let base = opts.maxEdge ? await decodeScaled(input, inputType, opts.maxEdge) : await decode(input, inputType);
   const alpha = hasAlpha(base);
+  const animated = isAnimated(input);
 
   const candidates = [];
   for (const id of wanted) {
     const fmt = FORMATS[id];
     if (!fmt) continue;
-    const source = !fmt.alpha && alpha ? await flatten(base, opts.background) : base;
+    const flattened = !fmt.alpha && alpha;
+    const source = flattened ? await flatten(base, opts.background) : base;
     try {
-      candidates.push(await run(source, fmt, opts, { originalSize }));
+      candidates.push(await run(source, fmt, opts, { originalSize, flattened, animated }));
     } catch (err) {
       candidates.push({ format: id, error: err.message });
     }
   }
   const ok = candidates.filter((c) => !c.error);
-  const met = ok.filter((c) => c.targetMet !== false);
-  const pool = met.length ? met : ok;
-  const best = pool.reduce((a, b) => (a.size <= b.size ? a : b));
-  return { best, candidates: ok.sort((a, b) => a.size - b.size) };
+  if (!ok.length) throw new ExpectedError(candidates[0]?.error || 'No format could encode this picture.');
+  return { best: pickBest(ok), candidates: ok.sort((a, b) => a.size - b.size) };
 }
