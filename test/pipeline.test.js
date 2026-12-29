@@ -11,8 +11,10 @@ import sharp from 'sharp';
 
 import { compare, prepareReference, compareToReference, visualScore, QUALITY_TARGETS } from '../src/metric.js';
 import { compress, compressAuto } from '../src/pipeline.js';
+import { dssim, rgbToLab } from '../core/dssim.js';
 import { getFormat } from '../src/formats.js';
 import { parseMultipart } from '../src/multipart.js';
+import { sizeChange } from '../src/text.js';
 
 // A detailed synthetic photo: gradients + noise + shapes so codecs have real
 // work to do (a flat colour compresses to nothing and hides all differences).
@@ -82,6 +84,24 @@ test('metric: visualScore is bounded and decreasing', () => {
   assert.ok(visualScore(5) >= 0);
 });
 
+test('metric: a small or narrow identical image is a perfect match', () => {
+  for (const [w, h] of [[1, 1], [16, 16], [48, 48], [640, 20]]) {
+    const plane = () => Float32Array.from({ length: w * h }, (_, i) => (i * 7) % 90);
+    const ref = { L: plane(), A: plane(), B: plane(), width: w, height: h };
+    assert.ok(dssim(ref, ref) < 1e-6, `${w}x${h} scored ${dssim(ref, ref)}`);
+  }
+});
+
+test('metric: colour hidden under clear pixels does not count', () => {
+  const side = 32;
+  const lab = (hidden) => {
+    const px = new Uint8Array(side * side * 4);
+    for (let i = 0; i < side * side; i++) px.set(i % side < 16 ? [20, 120, 80, 255] : [hidden, i % hidden, 0, 0], i * 4);
+    return { ...rgbToLab(px, side * side, 4), width: side, height: side };
+  };
+  assert.ok(dssim(lab(9), lab(250)) < 1e-6);
+});
+
 test('size mode: output fits the byte budget', async () => {
   const photo = await makePhoto(1200, 800);
   for (const targetKB of [40, 80, 150]) {
@@ -127,6 +147,19 @@ test('alpha: WebP preserves transparency, JPEG flattens', async () => {
   const jMeta = await sharp(j.buffer).metadata();
   assert.equal(wMeta.channels, 4, 'WebP should keep the alpha channel');
   assert.equal(jMeta.channels, 3, 'JPEG cannot hold alpha and must flatten');
+});
+
+test('auto: a transparent image keeps its transparency', async () => {
+  const { best, candidates } = await compressAuto(await makeTransparent(), { mode: 'quality', target: 'balanced' });
+  assert.equal((await sharp(best.buffer).metadata()).hasAlpha, true);
+  assert.ok(!candidates.some((c) => c.format === 'jpeg'));
+});
+
+test('animation: the result says only the first frame is kept', async () => {
+  const frames = await Promise.all(['red', 'blue'].map((background) => sharp({ create: { width: 32, height: 32, channels: 3, background } }).png().toBuffer()));
+  const gif = await sharp(frames, { join: { animated: true } }).gif().toBuffer();
+  const r = await compress(gif, { format: 'webp', mode: 'quality', target: 'balanced' });
+  assert.match(r.note, /first frame only/);
 });
 
 test('auto: returns the smallest candidate that met the goal', async () => {
@@ -175,4 +208,10 @@ test('formats: registry exposes the expected always-on codecs', async () => {
     assert.equal(await f.available(), true, `${id} should be available`);
     assert.ok(typeof f.encode === 'function');
   }
+});
+
+test('a file that grew is called larger', () => {
+  assert.equal(sizeChange(14), '14% smaller');
+  assert.equal(sizeChange(0), '0% smaller');
+  assert.equal(sizeChange(-25), '25% larger');
 });

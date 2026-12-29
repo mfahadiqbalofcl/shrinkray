@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { availableFormats, QUALITY_TARGETS } from '../src/pipeline.js';
 import { getPool } from '../src/pool.js';
 import { compressZip } from '../src/batch.js';
+import { sizeChange } from '../src/text.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -131,15 +132,19 @@ async function runCompress(opts) {
 
   // Read all inputs, then compress them in parallel across the worker pool.
   const jobs = [];
+  let failed = 0;
   for (const file of opts.files) {
     try {
       jobs.push({ input: await readFile(file), options: compressOpts, meta: { file } });
     } catch (err) {
+      failed++;
       console.log(`  ${c.red('✗')} ${basename(file)} — ${err.message}`);
     }
   }
 
-  let totalIn = 0, totalOut = 0, ok = 0, failed = 0;
+  let totalIn = 0, totalOut = 0, ok = 0;
+  const taken = new Set();
+  const sources = new Set(opts.files.map((f) => resolve(f).toLowerCase()));
   const results = await pool.map(jobs, () => {});
   for (const r of results) {
     const file = r.meta.file;
@@ -149,7 +154,7 @@ async function runCompress(opts) {
       continue;
     }
     const best = r.best;
-    const outPath = destPath(file, best.ext, opts);
+    const outPath = destPath(file, best.ext, opts, sources, taken);
     await writeFile(outPath, Buffer.from(best.bytes));
     totalIn += best.originalSize;
     totalOut += best.size;
@@ -171,7 +176,7 @@ async function runCompress(opts) {
   if (ok > 1) {
     const saved = totalIn > 0 ? Math.round((1 - totalOut / totalIn) * 100) : 0;
     console.log(c.dim('  ' + '─'.repeat(40)));
-    console.log(`  ${c.bold('Total')}  ${kb(totalIn)} → ${c.bold(kb(totalOut))}  ${c.green(saved + '% smaller')}  (${ok} ok${failed ? `, ${failed} failed` : ''})`);
+    console.log(`  ${c.bold('Total')}  ${kb(totalIn)} → ${c.bold(kb(totalOut))}  ${c.green(sizeChange(saved))}  (${ok} ok${failed ? `, ${failed} failed` : ''})`);
   }
   console.log('');
   await pool.destroy();
@@ -200,14 +205,25 @@ async function runZipCli(zipPath, compressOpts, opts) {
   await getPool().destroy();
 
   console.log(`\r  ${c.green('✓')} ${stats.compressed} images` + (stats.skipped ? c.dim(` (${stats.skipped} non-image skipped)`) : '') + '        ');
-  console.log(`  ${kb(stats.totalIn)} → ${c.bold(kb(stats.totalOut))}  ${c.green(stats.percentSaved + '% smaller')}`);
+  console.log(`  ${kb(stats.totalIn)} → ${c.bold(kb(stats.totalOut))}  ${c.green(sizeChange(stats.percentSaved))}`);
   console.log(`  ${c.dim('→')} ${outPath}\n`);
 }
 
-function destPath(file, ext, opts) {
+/**
+ * Where a result goes. Never onto one of the input files (photo.jpg to JPEG
+ * would destroy the original), and never onto another result of this run
+ * (a.jpg and a.png both become a.webp). Names are compared in lower case
+ * because macOS and Windows treat Photo.JPG and photo.jpg as one file.
+ */
+function destPath(file, ext, opts, sources, taken) {
   const base = basename(file, extname(file)) + opts.suffix;
   const dir = opts.out ? resolve(opts.out) : dirname(resolve(file));
-  return join(dir, `${base}.${ext}`);
+  const used = (p) => sources.has(p.toLowerCase()) || taken.has(p.toLowerCase());
+  let path = join(dir, `${base}.${ext}`);
+  if (sources.has(path.toLowerCase())) path = join(dir, `${base}-compressed.${ext}`);
+  for (let n = 2; used(path); n++) path = join(dir, `${base}-${n}.${ext}`);
+  taken.add(path.toLowerCase());
+  return path;
 }
 
 // ---------------------------------------------------------------------------

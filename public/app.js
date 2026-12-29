@@ -122,6 +122,10 @@ function bindDropzone() {
     if (files.length) handleFiles(files);
   });
 
+  // A file that lands beside the box would make the browser open it and drop
+  // every result on the page, so refuse it there.
+  ['dragover', 'drop'].forEach((ev) => window.addEventListener(ev, (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); }));
+
   // Paste an image from the clipboard.
   window.addEventListener('paste', (e) => {
     const files = [...(e.clipboardData?.files || [])].filter(acceptable);
@@ -276,8 +280,7 @@ async function runLoose(images) {
   const fd = new FormData();
   for (const [k, v] of settingsParams()) fd.append(k, v);
   for (const f of images) fd.append('image', f, f.name);
-  const originals = new Map(images.map((f) => [f.name, f]));
-  const b = beginBatch({ zip: false, title: `${images.length} image${images.length > 1 ? 's' : ''}`, showPanel: images.length > 1, originals });
+  const b = beginBatch({ zip: false, title: `${images.length} image${images.length > 1 ? 's' : ''}`, showPanel: images.length > 1, originals: images });
   await streamPost('/api/compress', fd, (l, t) => b.onUpload(l, t), (ev) => b.onEvent(ev)).catch((err) => b.fail(err.message));
 }
 
@@ -384,7 +387,7 @@ function handleBatchEvent(ev, st) {
       break;
     case 'result': // loose image finished (with preview)
       if (st.panel) { st.done++; updateCompress(st); }
-      if (ev.ok) renderResult(renderPending(ev.name), st.originals?.get(ev.name), { name: ev.name, best: ev.best });
+      if (ev.ok) renderResult(renderPending(ev.name), st.originals?.[ev.index], { name: ev.name, best: ev.best });
       else renderError(renderPending(ev.name), ev.name, ev.error);
       break;
     case 'progress': // zip image finished
@@ -425,7 +428,7 @@ function finishBatch(ev, st) {
   $('#batchCount').textContent = `${s.compressed ?? st.done} / ${s.images ?? st.total}`;
   setStepNote('ready', 'done');
   $('#batchFoot').innerHTML =
-    `${fmtSize(s.totalIn)} → <span class="big">${fmtSize(s.totalOut)}</span> · ${s.percentSaved ?? 0}% smaller` +
+    `${fmtSize(s.totalIn)} → <span class="big">${fmtSize(s.totalOut)}</span> · ${Math.abs(s.percentSaved ?? 0)}% ${s.percentSaved < 0 ? 'larger' : 'smaller'}` +
     (s.failed ? ` · ${s.failed} failed` : '') + (s.skipped ? ` · ${s.skipped} skipped` : '');
   $('#batchEta').textContent = '';
 
@@ -492,6 +495,7 @@ function renderResult(pendingCard, file, entry) {
 
   el('newSize').textContent = fmtSize(best.size);
   el('saved').textContent = best.percentSaved >= 0 ? `${best.percentSaved}%` : `+${-best.percentSaved}%`;
+  el('savedWord').textContent = best.percentSaved >= 0 ? 'smaller' : 'larger';
   el('score').textContent = `${best.score}`;
   el('meter').style.width = `${Math.max(2, best.score)}%`;
 

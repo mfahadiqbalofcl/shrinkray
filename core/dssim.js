@@ -29,16 +29,20 @@ const labF = (t) => (t > EPSILON ? Math.cbrt(t) : (KAPPA * t + 16) / 116);
  * Interleaved pixel bytes -> three planar CIELAB channels.
  * @param {Uint8Array|Uint8ClampedArray|Buffer} raw interleaved pixels
  * @param {number} count pixel count
- * @param {number} channels 3 (RGB) or 4 (RGBA, e.g. canvas ImageData)
+ * @param {number} channels 3 (RGB) or 4 (RGBA, e.g. canvas ImageData). See-through
+ *   pixels are laid on white first, as the Node side does: the colour hidden under
+ *   them is noise nobody sees, and it used to make every clean icon score badly.
  */
 export function rgbToLab(raw, count, channels = 3) {
   const L = new Float32Array(count);
   const A = new Float32Array(count);
   const B = new Float32Array(count);
   for (let i = 0, p = 0; i < count; i++, p += channels) {
-    const r = SRGB_TO_LINEAR[raw[p]];
-    const g = SRGB_TO_LINEAR[raw[p + 1]];
-    const b = SRGB_TO_LINEAR[raw[p + 2]];
+    const a = channels === 4 ? raw[p + 3] / 255 : 1;
+    const seen = (c) => SRGB_TO_LINEAR[a === 1 ? c : Math.round(c * a + 255 * (1 - a))];
+    const r = seen(raw[p]);
+    const g = seen(raw[p + 1]);
+    const b = seen(raw[p + 2]);
     const x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / XN;
     const y = (0.2126729 * r + 0.7151522 * g + 0.072175 * b) / YN;
     const z = (0.0193339 * r + 0.119192 * g + 0.9503041 * b) / ZN;
@@ -148,21 +152,26 @@ export function dssim(ref, cand) {
   if (cand.width !== ref.width || cand.height !== ref.height) {
     throw new Error(`Metric size mismatch: ${ref.width}x${ref.height} vs ${cand.width}x${cand.height}`);
   }
-  let total = 0;
+  // Small or very narrow images run out of pixels before all three scales are
+  // measured, so divide by the weight actually used. Otherwise an identical 48px
+  // icon would score as heavily damaged.
+  let total = 0, used = 0;
   for (const [channel, chWeight] of Object.entries(CHANNEL_WEIGHTS)) {
     const range = channel === 'L' ? 100 : 255;
     let r = { data: ref[channel], width: ref.width, height: ref.height };
     let c = { data: cand[channel], width: cand.width, height: cand.height };
     for (let s = 0; s < SCALE_WEIGHTS.length; s++) {
-      if (r.width < 16 || r.height < 16) break;
-      total += chWeight * SCALE_WEIGHTS[s] * ssimChannel(r.data, c.data, r.width, r.height, range);
+      if (s > 0 && (r.width < 16 || r.height < 16)) break;
+      const weight = chWeight * SCALE_WEIGHTS[s];
+      total += weight * ssimChannel(r.data, c.data, r.width, r.height, range);
+      used += weight;
       if (s < SCALE_WEIGHTS.length - 1) {
         r = downsample2x(r.data, r.width, r.height);
         c = downsample2x(c.data, c.width, c.height);
       }
     }
   }
-  const ssim = Math.min(1, Math.max(1e-6, total));
+  const ssim = Math.min(1, Math.max(1e-6, total / used));
   return 1 / ssim - 1;
 }
 

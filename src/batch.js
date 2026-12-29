@@ -9,6 +9,7 @@
 
 import { getPool } from './pool.js';
 import { readZip, writeZip, rewriteExtension, uniqueName } from './zip.js';
+import { sizeChange } from './text.js';
 
 /**
  * Compress a list of in-memory images in parallel across the worker pool.
@@ -22,6 +23,7 @@ export async function compressMany(items, options, onProgress) {
 
   const results = await pool.map(jobs, (ev) => {
     onProgress?.({
+      index: ev.index,
       done: ev.done,
       total: ev.total,
       path: ev.meta.path,
@@ -159,14 +161,13 @@ function renderReport(manifest) {
   const goal = set.mode === 'size' ? `fit ${set.targetKB}KB` : `${set.target} fidelity`;
   lines.push(`Goal:      ${goal}   ·   format: ${set.format}`);
   lines.push(`Images:    ${s.compressed} compressed` + (s.failed ? `, ${s.failed} failed` : '') + (s.skipped ? `, ${s.skipped} skipped` : ''));
-  lines.push(`Total:     ${kb(s.totalIn)} -> ${kb(s.totalOut)}   (${s.percentSaved}% smaller)`);
+  lines.push(`Total:     ${kb(s.totalIn)} -> ${kb(s.totalOut)}   (${sizeChange(s.percentSaved)})`);
   lines.push('');
   lines.push('Per file:');
   for (const f of manifest.files) {
     if (!f.ok) { lines.push(`  ✗ ${f.path} — ${f.error}`); continue; }
-    let line = `  ${f.outPath}  ${kb(f.originalSize)} -> ${kb(f.size)}  (${f.percentSaved}% smaller, ${f.format}, score ${f.score})`;
-    if (f.grewLargerThanSource) line += '  [larger than source — original kept better]';
-    if (!f.targetMet) line += '  [target not reached]';
+    let line = `  ${f.outPath}  ${kb(f.originalSize)} -> ${kb(f.size)}  (${sizeChange(f.percentSaved)}, ${f.format}` + (f.keptOriginal ? ')  [kept original]' : `, score ${f.score})`);
+    if (f.targetMet === false) line += '  [target not reached]';
     lines.push(line);
   }
   if (s.skippedFiles?.length) {

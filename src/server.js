@@ -23,6 +23,7 @@ import { dirname, join, extname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { availableFormats, QUALITY_TARGETS } from './pipeline.js';
+import { sizeChange } from './text.js';
 import { parseMultipart } from './multipart.js';
 import { compressMany } from './batch.js';
 import { readZip, writeZip, rewriteExtension, uniqueName } from './zip.js';
@@ -179,9 +180,9 @@ async function runLoose(files, opts, send) {
   const collected = [];
   const results = await compressMany(items, opts, (ev) => {
     if (ev.ok && ev.best) {
-      send({ type: 'result', name: ev.path, ok: true, best: bestToJson(ev.best, true) });
+      send({ type: 'result', index: ev.index, name: ev.path, ok: true, best: bestToJson(ev.best, true) });
     } else {
-      send({ type: 'result', name: ev.path, ok: false, error: ev.error });
+      send({ type: 'result', index: ev.index, name: ev.path, ok: false, error: ev.error });
     }
   });
 
@@ -268,17 +269,17 @@ async function runZip(file, opts, send) {
 function kb(n) { return n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`; }
 
 function looseReport(results, totalIn, totalOut) {
-  const lines = ['ShrinkRay — compression report', '='.repeat(40), `Total: ${kb(totalIn)} -> ${kb(totalOut)} (${Math.round((1 - totalOut / totalIn) * 100)}% smaller)`, ''];
-  for (const r of results) lines.push(`  ${r.path}  ${kb(r.originalSize)} -> ${kb(r.best.size)}  (${Math.round((1 - r.best.ratio) * 100)}% smaller, ${r.best.label})`);
+  const lines = ['ShrinkRay — compression report', '='.repeat(40), `Total: ${kb(totalIn)} -> ${kb(totalOut)} (${sizeChange(Math.round((1 - totalOut / totalIn) * 100))})`, ''];
+  for (const r of results) lines.push(`  ${r.path}  ${kb(r.originalSize)} -> ${kb(r.best.size)}  (${sizeChange(Math.round((1 - r.best.ratio) * 100))}, ${r.best.label})`);
   return lines.join('\n') + '\n';
 }
 
 function zipReport(manifest, skipped) {
   const s = manifest.stats;
-  const lines = ['ShrinkRay — compression report', '='.repeat(48), `Images: ${s.compressed} compressed${s.failed ? `, ${s.failed} failed` : ''}${s.skipped ? `, ${s.skipped} skipped` : ''}`, `Total:  ${kb(s.totalIn)} -> ${kb(s.totalOut)} (${s.percentSaved}% smaller)`, '', 'Per file:'];
+  const lines = ['ShrinkRay — compression report', '='.repeat(48), `Images: ${s.compressed} compressed${s.failed ? `, ${s.failed} failed` : ''}${s.skipped ? `, ${s.skipped} skipped` : ''}`, `Total:  ${kb(s.totalIn)} -> ${kb(s.totalOut)} (${sizeChange(s.percentSaved)})`, '', 'Per file:'];
   for (const f of manifest.files) {
     if (!f.ok) { lines.push(`  ✗ ${f.path} — ${f.error}`); continue; }
-    lines.push(`  ${f.outPath}  ${kb(f.originalSize)} -> ${kb(f.size)}  (${f.percentSaved}% smaller, ${f.format})` + (f.keptOriginal ? '  [kept original]' : ''));
+    lines.push(`  ${f.outPath}  ${kb(f.originalSize)} -> ${kb(f.size)}  (${sizeChange(f.percentSaved)}, ${f.format})` + (f.keptOriginal ? '  [kept original]' : ''));
   }
   if (skipped.length) { lines.push('', 'Skipped (not images):'); for (const p of skipped) lines.push(`  - ${p}`); }
   return lines.join('\n') + '\n';

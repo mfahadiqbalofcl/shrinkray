@@ -11,7 +11,7 @@
  */
 
 import { getFormat, availableFormats } from './formats.js';
-import { searchByQuality, searchBySize, decodeSource } from './search.js';
+import { searchByQuality, searchBySize, decodeSource, hasClearPixels } from './search.js';
 import { QUALITY_TARGETS } from './metric.js';
 
 export { availableFormats, QUALITY_TARGETS };
@@ -89,12 +89,14 @@ export async function compressAuto(input, options, onProgress) {
   // Decode the original ONCE and share the raw pixels with every format, so a
   // 3-5 way comparison doesn't re-decode (and re-orient) the source each time.
   const source = await decodeSource(input, { maxEdge: options.maxEdge });
+  const seeThrough = await hasClearPixels(source);
 
   const candidates = [];
   let bestSize = Infinity; // running smallest, used to prune losing formats
   for (const id of wanted) {
     const fmt = getFormat(id);
     if (!(await fmt.available())) continue;
+    if (seeThrough && !fmt.alpha && wanted.length > 1) continue; // would paint over the transparency
     onProgress?.({ format: id, phase: 'start' });
     try {
       // In quality mode, tell each format the size it must beat to matter.

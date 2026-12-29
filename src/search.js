@@ -273,7 +273,15 @@ export async function decodeSource(input, opts = {}) {
     channels: info.channels,
     baseLongestEdge,
     hasAlpha: info.channels === 4 || info.channels === 2,
+    firstFrameOnly: (meta.pages ?? 1) > 1,
   };
+}
+
+/** Does a decoded source use its alpha channel, or merely carry one? */
+export async function hasClearPixels(src) {
+  if (!src.hasAlpha) return false;
+  const { isOpaque } = await sharp(src.data, { raw: { width: src.width, height: src.height, channels: src.channels } }).stats();
+  return !isOpaque;
 }
 
 /**
@@ -308,6 +316,7 @@ async function preprocess(input, format, opts) {
     width: raw.width,
     height: raw.height,
     baseLongestEdge: src.baseLongestEdge,
+    firstFrameOnly: src.firstFrameOnly,
     originalSize: input.length,
   };
 }
@@ -344,7 +353,8 @@ function finalize(buffer, dssim, prepared, originalInput, note) {
     // file BIGGER than the input. Real outcome, not a bug — but never hand back
     // a larger file silently, so flag it for the caller to offer keeping originals.
     grewLargerThanSource: buffer.length >= originalInput.length,
-    note,
+    // An animation or a multi-page file comes out as one still picture, so say it.
+    note: prepared.firstFrameOnly ? `${note}, first frame only` : note,
     targetMet: true,
   };
 }
